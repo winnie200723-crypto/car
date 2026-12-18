@@ -1,0 +1,11 @@
+node_modules/
+.pnpm-store/
+public/vendor/
+public/rules.js
+.env
+.env.*
+!.env.example
+*.log
+coverage/
+.DS_Store
+Thumbs.db
