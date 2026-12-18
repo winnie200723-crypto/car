@@ -1,248 +1,212 @@
-import { evaluate, distanceKm, interpolatePath } from './rules.js';
-
+import { evaluate, distanceKm, interpolate } from './rules.js';
 const $ = id => document.getElementById(id);
-const el = (tag, className, text) => {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text != null) node.textContent = text;
-  return node;
+const node = (tag, cls = '', text = '') => {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text !== '') el.textContent = text;
+  return el;
 };
-const colors = { red: '#e32c40', yellow: '#d68a00', green: '#15965c' };
-const taiwanTime = () => new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
-}).format(new Date());
-let routes = [], selected = null, map, layers, bus, timer, highlighted, alerted = false;
-let vehicle = { class: 'A', age: 5, time: taiwanTime() };
+let routes = [], spots = [], map, markers, selectedLayer, selected, filtered = [], page = 0, frame, bus;
+const size = 20, colors = {red:'#e33140',yellow:'#db9300',green:'#15965c'};
+let vehicle = {class:'A',age:5,time:'10:00'};
 try {
   const saved = JSON.parse(localStorage.getItem('busguard-settings') || '{}');
-  if (['A', 'B'].includes(saved.class)) vehicle.class = saved.class;
+  if (['A','B'].includes(saved.class)) vehicle.class = saved.class;
   if (Number.isInteger(saved.age) && saved.age >= 0 && saved.age <= 100) vehicle.age = saved.age;
   if (/^([01]\d|2[0-3]):[0-5]\d$/.test(saved.time || '')) vehicle.time = saved.time;
-} catch { /* Storage may be unavailable. */ }
-$('vehicle').value = vehicle.class;
-$('age').value = vehicle.age;
-$('time').value = vehicle.time;
-
-function saveSettings() {
-  vehicle = {
-    class: $('vehicle').value,
-    age: Math.max(0, Math.min(100, Math.trunc(Number($('age').value) || 0))),
-    time: $('time').value || taiwanTime()
-  };
-  try { localStorage.setItem('busguard-settings', JSON.stringify(vehicle)); } catch { /* Optional storage. */ }
-  stopSimulation();
-  render();
+} catch { /* Storage is optional. */ }
+function syncSettings() {
+  $('vehicle').value = vehicle.class; $('age').value = vehicle.age; $('time').value = vehicle.time;
 }
-for (const id of ['vehicle', 'age', 'time']) $(id).addEventListener('change', saveSettings);
-
-function initMap() {
-  if (!window.L) {
-    $('map').textContent = '地圖載入失敗，請重新建置或重新整理。';
-    return;
+syncSettings();
+for (const id of ['vehicle','age','time']) $(id).addEventListener('change',()=>{
+  vehicle = {class:$('vehicle').value,age:Math.max(0,Math.min(100,Math.trunc(Number($('age').value)||0))),time:$('time').value || '10:00'};
+  syncSettings();
+  try { localStorage.setItem('busguard-settings',JSON.stringify(vehicle)); } catch {}
+  stop(); refresh();
+});
+function badge(result) { return node('span','pill '+result.status,result.label); }
+function matches() {
+  const county = $('county').value, source = $('source').value;
+  const q = $('query').value.toLowerCase().replace(/\s/g,'').replace(/臺/g,'台');
+  return routes.filter(r => (!county || r.counties.includes(county)) && (!source || r.source === source) &&
+    (!q || [r.name,r.section,r.township,r.county,r.stake].join('').toLowerCase().replace(/\s/g,'').replace(/臺/g,'台').includes(q)));
+}
+function pin(text, cls) {
+  return L.divIcon({className:'',html:`<div class="${cls}">${text}</div>`,iconSize:[32,32],iconAnchor:[16,16]});
+}
+function focusRoute(r) {
+  selected = r;
+  selectedLayer.clearLayers();
+  const result = evaluate(r,vehicle);
+  if (r.geometry.length > 1) {
+    const line = L.polyline(r.geometry,{color:colors[result.status],weight:7,opacity:.95}).addTo(selectedLayer);
+    line.on('click',()=>showDetail(r));
+    map.fitBounds(line.getBounds(),{padding:[35,35],maxZoom:15});
+  } else map.setView([r.lat,r.lng],12);
+  L.circleMarker([r.lat,r.lng],{radius:8,color:'#fff',weight:2,fillColor:colors[result.status],fillOpacity:1})
+    .addTo(selectedLayer).on('click',()=>showDetail(r));
+  renderCards();
+}
+function renderMap() {
+  markers.clearLayers();
+  for (const r of filtered) {
+    const result = evaluate(r,vehicle);
+    const marker = L.circleMarker([r.lat,r.lng],{renderer:map._busCanvas,radius:5,color:colors[result.status],weight:1,fillOpacity:.75});
+    marker.bindTooltip(node('span','',`${r.name} · ${r.section || r.township} · ${result.label}`));
+    marker.on('click',()=>{stop();focusRoute(r);showDetail(r);});
+    marker.addTo(markers);
   }
-  map = L.map('map').setView([23.6, 120.7], 10);
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-  }).addTo(map);
-  layers = L.layerGroup().addTo(map);
 }
-function pin(symbol, highlight = false) {
-  return L.divIcon({
-    className: '', html: `<div class="map-pin${highlight ? ' highlight' : ''}">${symbol}</div>`,
-    iconSize: highlight ? [40, 40] : [32, 32], iconAnchor: highlight ? [20, 20] : [16, 16]
-  });
-}
-function drawMap() {
-  if (!map || !selected) return;
-  layers.clearLayers();
-  bus = null;
-  const result = evaluate(selected, vehicle);
-  L.polyline(selected.approach, { color: '#62758a', weight: 5, dashArray: '7 8' }).addTo(layers);
-  const line = L.polyline(selected.path, { color: colors[result.status], weight: 8, opacity: .9 }).addTo(layers);
-  if (selected.rules.permit) line.on('click', () => openPermit(selected));
-  else line.bindPopup(el('div', '', `${selected.name} · ${result.label}（示意）`));
-  highlighted = L.marker(selected.turnPoint.position, { icon: pin('↶') }).addTo(layers)
-    .bindPopup(el('div', '', `${selected.turnPoint.name}。${selected.turnPoint.note}`));
-  L.circleMarker(selected.path[0], { radius: 5, color: '#fff', fillColor: colors[result.status], fillOpacity: 1 })
-    .addTo(layers).bindPopup('管制路段起點（示意）');
-  map.fitBounds([...selected.approach, ...selected.path], { padding: [35, 35], maxZoom: 14 });
-}
-function selectRoute(id) {
-  stopSimulation();
-  selected = routes.find(route => route.id === id);
-  if (!selected) return;
-  $('route-select').value = id;
-  render();
-  if (selected.rules.permit) openPermit(selected);
-}
-function renderList() {
-  const query = $('search').value.toLowerCase().replace(/\s/g, '');
-  const list = $('route-list');
-  list.replaceChildren();
-  const matches = routes.filter(r => [r.name, r.section, r.area, r.id].join('').toLowerCase().replace(/\s/g, '').includes(query));
-  if (!matches.length) list.append(el('p', 'sub', '找不到符合的路段。'));
-  for (const route of matches) {
-    const result = evaluate(route, vehicle);
-    const card = el('button', 'route-card' + (selected?.id === route.id ? ' active' : ''));
-    card.type = 'button';
-    card.setAttribute('aria-pressed', String(selected?.id === route.id));
-    card.append(el('strong', '', route.name), el('span', 'route-pill ' + result.status, result.label),
-      el('small', '', route.section));
-    card.addEventListener('click', () => selectRoute(route.id));
+function renderCards() {
+  const list = $('route-list'); list.replaceChildren();
+  const pages = Math.max(1,Math.ceil(filtered.length/size));
+  page = Math.min(page,pages-1);
+  for (const r of filtered.slice(page*size,(page+1)*size)) {
+    const result = evaluate(r,vehicle);
+    const card = node('button','card'+(selected?.id === r.id ? ' selected':''));
+    const top = node('div','card-top');
+    top.append(node('strong','',r.name),badge(result));
+    card.append(top,node('small','',`${r.county} · ${r.township} · ${r.source}`),
+      node('small','',r.section || r.stake || '起迄地名未提供'));
+    card.addEventListener('click',()=>{stop();focusRoute(r);showDetail(r);});
     list.append(card);
   }
+  if (!filtered.length) list.append(node('p','hint','沒有符合的路段。'));
+  $('count').textContent = `${filtered.length} 筆`;
+  $('page-info').textContent = `${page+1} / ${pages}`;
+  $('prev').disabled = page === 0; $('next').disabled = page >= pages-1;
 }
-function renderDetail() {
-  if (!selected) return;
-  const result = evaluate(selected, vehicle);
-  const detail = $('detail');
-  const heading = el('div', 'section-heading');
-  heading.append(el('span', 'number', '04'), el('h2', '', `${selected.name} · ${selected.section}`));
-  const grid = el('div', 'detail-grid');
-  const rules = selected.rules;
-  const conditions = [
-    rules.bannedClasses.length ? '禁行：' + rules.bannedClasses.map(c => c === 'A' ? '甲類' : '乙類').join('、') : '',
-    rules.maxAge != null ? `車齡上限 ${rules.maxAge} 年` : '',
-    rules.openWindow ? `開放時段 ${rules.openWindow.join('–')}` : '',
-    rules.permit ? '需申請通行許可' : ''
-  ].filter(Boolean).join('；');
-  for (const [label, value] of [['目前判定', result.reason], ['示範管制條件', conditions], ['路況說明', selected.description],
-    ['迴轉指引', selected.turnPoint.note]]) {
-    const box = el('div', 'info-box');
-    box.append(el('small', '', label), el('strong', '', value));
-    grid.append(box);
-  }
-  detail.replaceChildren(heading, grid);
-  if (selected.rules.permit) {
-    detail.append(makePermitCard(selected));
+function refresh() {
+  if (!map) return;
+  filtered = matches(); page = 0;
+  if (selected && !filtered.some(r=>r.id===selected.id)) { selected = null; selectedLayer.clearLayers(); }
+  renderMap(); renderCards(); renderPermits();
+  if (selected) focusRoute(selected);
+  if (!selected) map.setView([23.7,120.9],7);
+}
+function fields(container, pairs) {
+  for (const [label,value] of pairs) {
+    const row = node('p','detail-row');
+    row.append(node('b','',label+'　'),document.createTextNode(value || '未提供'));
+    container.append(row);
   }
 }
-function render() {
-  if (!selected) return;
-  const result = evaluate(selected, vehicle);
-  $('map-status').className = 'status ' + result.status;
-  $('map-status').textContent = result.label;
-  renderList();
-  renderDetail();
-  drawMap();
+function summary(r) {
+  return `${r.name} ${r.stake} ${r.section}\n縣市：${r.county} ${r.township}\n提報單位：${r.agency}\n管制措施：${r.measure}\n備註：${r.notes || '未提供'}\n公告：${r.noticeRef || '未提供'}`;
 }
-function openPermit(route) {
-  const container = $('permit-content');
-  container.replaceChildren();
-  const permits = route ? [route] : routes.filter(r => r.rules.permit);
-  if (!permits.length) container.append(el('p', '', '目前沒有通行證示範資料。'));
+function copyButton(r) {
+  const button = node('button','primary','一鍵複製申請查詢摘要');
+  button.addEventListener('click',async()=>{
+    try { await navigator.clipboard.writeText(summary(r)); button.textContent = '已複製摘要'; }
+    catch {
+      const text = node('textarea'); text.value = summary(r); text.readOnly = true;
+      button.after(text); text.select(); button.textContent = '請手動複製';
+    }
+  });
+  return button;
+}
+function showDetail(r) {
+  $('detail-title').textContent = r.name + ' · 路段資訊';
+  const body = $('detail-body'); body.replaceChildren();
+  const result = evaluate(r,vehicle); body.append(badge(result));
+  fields(body,[['判定',result.reason],['地區',r.county+' '+r.township],['路線樁號',r.stake],['起迄地名',r.section],
+    ['管制措施',r.measure],['路況',r.roadCondition],['提報單位',r.agency],['備註',r.notes],['公告',r.noticeRef],
+    ['座標來源',r.locationType==='official-match'?'公路局圖資配對線段，可能僅為部分路線':'縣市示意點，並非實際路段座標']]);
+  if (r.permitRequired) body.append(copyButton(r));
+  $('detail').showModal();
+}
+function renderPermits() {
+  const list = $('permit-list'); list.replaceChildren();
+  const permits = routes.filter(r=>r.permitRequired);
+  $('permit-count').textContent = permits.length + ' 筆';
   for (const r of permits) {
-    if (r.rules.permit) container.append(makePermitCard(r));
+    const card = node('article','permit-card');
+    card.append(node('h3','',r.name+' · '+r.section));
+    fields(card,[['樁號',r.stake],['提報單位',r.agency],['管制措施',r.measure],['備註',r.notes],['公告',r.noticeRef]]);
+    card.append(copyButton(r)); list.append(card);
   }
-  if (!$('permit-dialog').open) $('permit-dialog').showModal();
 }
-function makePermitCard(r) {
-    const p = r.rules.permit;
-    const card = el('article', 'permit-card');
-    card.append(el('h3', '', `${r.name} · ${r.section}`), el('p', '', r.description),
-      el('p', '', '承辦單位：' + p.agency), el('p', '', '申請期限：' + p.lead),
-      el('p', '', '聯絡電話：' + (p.phone || '尚未核實，請洽主管機關')),
-      el('p', '', p.phoneLabel || '請確認承辦窗口'));
-    const link = el('a', '', '公路局官方資訊 ↗');
-    link.href = 'https://www.thb.gov.tw/cp.aspx?n=294';
-    link.target = '_blank'; link.rel = 'noreferrer';
-    const copy = el('button', 'primary', '複製申請摘要');
-    copy.addEventListener('click', async () => {
-      const summary = `${r.name} ${r.section}\n原因：${r.description}\n單位：${p.agency}\n期限：${p.lead}\n電話：${p.phone || '待確認'}\n車型：${vehicle.class === 'A' ? '甲' : '乙'}類，車齡 ${vehicle.age} 年，預計 ${vehicle.time} 通行`;
-      try { await navigator.clipboard.writeText(summary); copy.textContent = '已複製'; }
-      catch {
-        const area = el('textarea'); area.value = summary; area.readOnly = true;
-        card.append(area); area.select(); copy.textContent = '請手動複製摘要';
-      }
-    });
-    card.append(link, el('br'), copy);
-    return card;
-}
-$('permit-open').addEventListener('click', () => openPermit());
-$('permit-close').addEventListener('click', () => $('permit-dialog').close());
-$('search').addEventListener('input', renderList);
-$('route-select').addEventListener('change', e => selectRoute(e.target.value));
-$('alert-close').addEventListener('click', () => { $('alert').hidden = true; });
-
-function stopSimulation() {
-  if (timer) cancelAnimationFrame(timer);
-  timer = null;
-  alerted = false;
-  $('stop').disabled = true;
-  $('simulate').disabled = false;
-  $('alert').hidden = true;
+function stop() {
+  if (frame) cancelAnimationFrame(frame);
+  frame = null; if (bus && map) map.removeLayer(bus); bus = null;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
-  if (bus && layers) layers.removeLayer(bus);
-  bus = null;
-  if (highlighted) highlighted.setIcon(pin('↶'));
-  $('sim-info').textContent = '啟動後，車輛將沿示意路線靠近管制區。';
+  $('banner').hidden = true; $('stop').disabled = true; $('simulate').disabled = false;
+  $('sim-info').textContent = '選擇路段後啟動模擬。';
 }
-function warn(result) {
-  alerted = true;
-  const prohibited = result.status === 'red' || (selected.rules.openWindow && result.label === '時段管制');
-  const message = prohibited
-    ? '注意，前方進入大客車禁行路段，請於前方安全迴轉點掉頭'
-    : result.status === 'yellow' ? '注意，前方路段需確認通行許可' : '前方為示範路段，請確認現場標誌';
-  $('alert').classList.toggle('caution', !prohibited);
-  $('alert').querySelector('strong').textContent = prohibited ? '⚠ 前方禁行警告' : '⚠ 通行提醒';
-  $('alert-text').textContent = message;
-  $('alert').hidden = false;
-  if ($('voice').checked && 'speechSynthesis' in window) {
-    const speech = new SpeechSynthesisUtterance(message);
-    speech.lang = 'zh-TW'; speechSynthesis.speak(speech);
-  }
-  if (map) {
-    highlighted.setIcon(pin('↶', true));
-    highlighted.openPopup();
-    map.setView(highlighted.getLatLng(), 15);
-  }
+// The approach is synthetic. It is never a verified turnaround location.
+function approach(line) {
+  const start = line[0], next = line.find(p=>distanceKm(start,p)>.05);
+  if (!next) return null;
+  const dx = next[1]-start[1], dy = next[0]-start[0], km = distanceKm(start,next);
+  return [start[0]-dy/km*2, start[1]-dx/km*2];
 }
-$('simulate').addEventListener('click', () => {
-  if (!selected || !map) return;
-  stopSimulation();
-  const result = evaluate(selected, vehicle);
-  const points = [...selected.approach, ...selected.path.slice(1)];
-  const start = selected.path[0];
-  bus = L.marker(points[0], { icon: pin('▣') }).addTo(layers);
+$('simulate').addEventListener('click',()=>{
+  stop();
+  const r = routes.find(x=>x.id===$('demo-select').value);
+  if (!r || r.geometry.length < 2) { $('sim-info').textContent='此路段沒有配對線形，無法模擬。'; return; }
+  const start = r.geometry[0], from = approach(r.geometry);
+  if (!from) return;
+  focusRoute(r);
+  const turn = interpolate([from,start],.65);
+  const turnMarker = L.marker(turn,{icon:pin('↶','turn-icon')}).addTo(selectedLayer)
+    .bindPopup('第一優先：迴轉／避車示意點，未經現場核實。第二優先：替代道路尚未核實。');
+  bus = L.marker(from,{icon:pin('▣','bus-icon')}).addTo(map);
+  map.fitBounds([from,...r.geometry],{padding:[30,30],maxZoom:15});
   $('simulate').disabled = true; $('stop').disabled = false;
-  map.fitBounds(points, { padding: [35, 35], maxZoom: 14 });
-  const began = performance.now();
-  const frame = now => {
-    const progress = Math.min(1, (now - began) / 14000);
-    const position = interpolatePath(points, progress);
-    bus.setLatLng(position);
-    const distance = distanceKm(position, start);
-    const turnDistance = distanceKm(position, selected.turnPoint.position);
-    $('sim-info').textContent = `距管制起點 ${distance.toFixed(2)} 公里 · 距迴轉點 ${turnDistance.toFixed(2)} 公里（直線）`;
-    if (!alerted && distance < 1 && result.status !== 'green') {
-      warn(result);
-      // Pause before entering the restricted section.
-      if (result.status !== 'green') {
-        timer = null; $('simulate').disabled = false; return;
+  const began = performance.now(), result = evaluate(r,vehicle); let warned = false;
+  const animate = now => {
+    const progress = Math.min(1,(now-began)/14000);
+    const pos = progress < .4 ? interpolate([from,start],progress/.4) : interpolate(r.geometry,(progress-.4)/.6);
+    bus.setLatLng(pos);
+    const d = distanceKm(pos,start);
+    $('sim-info').textContent = `距示意管制起點 ${d.toFixed(2)} 公里 · 迴轉點未核實`;
+    if (!warned && d < 1 && (result.status==='red' || result.label==='目前時段禁行')) {
+      warned = true; $('banner').hidden = false;
+      const message = '注意！前方進入大客車禁行路段，請於前方安全迴轉點掉頭';
+      if ($('voice').checked && 'speechSynthesis' in window) {
+        const speech = new SpeechSynthesisUtterance(message); speech.lang='zh-TW'; speechSynthesis.speak(speech);
       }
+      map.setView(turn,15); turnMarker.openPopup();
+      frame = null; $('simulate').disabled = false; return;
     }
-    if (progress < 1) timer = requestAnimationFrame(frame);
-    else { timer = null; $('simulate').disabled = false; $('stop').disabled = true; }
+    if (progress < 1) frame = requestAnimationFrame(animate);
+    else { frame = null; $('simulate').disabled=false; $('stop').disabled=true; }
   };
-  timer = requestAnimationFrame(frame);
+  frame = requestAnimationFrame(animate);
 });
-$('stop').addEventListener('click', () => { stopSimulation(); drawMap(); });
-
+$('stop').addEventListener('click',()=>{stop(); if(selected) focusRoute(selected);});
+$('dismiss').addEventListener('click',()=>{$('banner').hidden=true;});
+$('detail-close').addEventListener('click',()=>$('detail').close());
+for (const id of ['county','source','query']) $(id).addEventListener(id==='query'?'input':'change',()=>{stop();refresh();});
+$('prev').addEventListener('click',()=>{page--;renderCards();});
+$('next').addEventListener('click',()=>{page++;renderCards();});
+$('reset-map').addEventListener('click',()=>{stop(); selected=null; selectedLayer.clearLayers(); map.setView([23.7,120.9],7);renderCards();});
+$('demo-select').addEventListener('change',()=>{
+  stop(); const r=routes.find(x=>x.id===$('demo-select').value); if(r) focusRoute(r);
+});
+function tab(permit) {
+  stop(); $('map-page').hidden=permit; $('permit-page').hidden=!permit;
+  $('map-tab').classList.toggle('active',!permit); $('permit-tab').classList.toggle('active',permit);
+  if (!permit) map.invalidateSize();
+}
+$('map-tab').addEventListener('click',()=>tab(false));
+$('permit-tab').addEventListener('click',()=>tab(true));
 async function init() {
-  initMap();
   try {
-    const response = await fetch('/api/routes');
-    if (!response.ok) throw new Error('路段資料載入失敗');
-    routes = await response.json();
-    if (!routes.length) throw new Error('沒有路段資料');
-    for (const route of routes) {
-      const option = el('option', '', `${route.name} · ${route.section}`);
-      option.value = route.id; $('route-select').append(option);
+    const [a,b] = await Promise.all([fetch('/api/routes'),fetch('/api/uturn-spots')]);
+    if (!a.ok || !b.ok) throw new Error('資料載入失敗');
+    routes = await a.json(); spots = await b.json();
+    map = L.map('map').setView([23.7,120.9],7);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}).addTo(map);
+    map._busCanvas = L.canvas({padding:.5}); markers=L.layerGroup().addTo(map); selectedLayer=L.layerGroup().addTo(map);
+    for (const county of [...new Set(routes.flatMap(r=>r.counties))].sort((a,b)=>a.localeCompare(b,'zh-TW'))) {
+      const opt=node('option','',county); opt.value=county; $('county').append(opt);
     }
-    selectRoute(routes[0].id);
-  } catch (error) {
-    $('route-list').textContent = error.message;
-    $('simulate').disabled = true;
-  }
+    for (const spot of spots) {
+      const opt=node('option','',spot.label); opt.value=spot.routeId; $('demo-select').append(opt);
+    }
+    refresh();
+  } catch (error) { $('count').textContent=error.message; $('sim-info').textContent='請重新整理頁面。'; }
 }
 init();

@@ -1,0 +1,8 @@
+[
+  {"routeId":"p0001","label":"台 7 線 巴陵至百韜橋","verified":false,"position":null,"alternatives":[]},
+  {"routeId":"p0024","label":"台 24 線 三德檢查哨至霧台","verified":false,"position":null,"alternatives":[]},
+  {"routeId":"c0521","label":"嘉 162 甲線 碧湖至瑞峰","verified":false,"position":null,"alternatives":[]},
+  {"routeId":"p0015","label":"台 16 線 苗圃至地利","verified":false,"position":null,"alternatives":[]},
+  {"routeId":"p0027","label":"台 26 線 港仔至旭海","verified":false,"position":null,"alternatives":[]},
+  {"routeId":"c0400","label":"苗 124 線","verified":false,"position":null,"alternatives":[]}
+]

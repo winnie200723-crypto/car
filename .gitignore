@@ -1,7 +1,11 @@
 node_modules/
 .pnpm-store/
 public/vendor/
-public/rules.js
+.thb-map.zip
+.thb-map.kml
+BusGuard-GitHub.zip
+BusGuard-GitHub/
+.busguard-deploy/
 .env
 .env.*
 !.env.example

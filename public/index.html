@@ -4,61 +4,64 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101b2c">
-  <title>BusGuard TW｜大客車路段查詢</title>
+  <title>BusGuard TW｜全台大客車路段查詢</title>
+  <script src="https://cdn.tailwindcss.com" defer></script>
   <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <div class="brand-icon" aria-hidden="true">
-        <svg viewBox="0 0 32 32" fill="none"><rect x="7" y="4" width="18" height="22" rx="5" stroke="currentColor" stroke-width="2.4"/><path d="M7 16h18M11 26v3m10-3v3M12 8h8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="11.5" cy="21" r="1.7" fill="currentColor"/><circle cx="20.5" cy="21" r="1.7" fill="currentColor"/></svg>
-      </div>
-      <div><strong>BusGuard <span>TW</span></strong><small>大客車路段查詢系統</small></div>
-    </div>
-    <div class="header-meta"><span class="demo-tag"><i></i> 示範環境</span><button id="permit-open" class="outline">通行證助手 ↗</button></div>
+  <header class="top">
+    <div class="brand"><span class="logo">BG</span><div><b>BusGuard <em>TW</em></b><small>大客車路段查詢系統</small></div></div>
+    <nav aria-label="主要功能"><button id="map-tab" class="tab active">路段查詢</button><button id="permit-tab" class="tab">通行證專區</button></nav>
   </header>
-  <div id="alert" class="alert" role="alert" hidden>
-    <strong>⚠ 前方禁行警告</strong><span id="alert-text"></span><button id="alert-close" aria-label="關閉警告">×</button>
-  </div>
+  <div id="banner" role="alert" hidden><strong>⚠ 前方禁行提醒</strong><span>請確認現場安全迴轉或避車位置。</span><button id="dismiss" aria-label="關閉警告">×</button></div>
   <main>
-    <section class="intro">
-      <div><p class="eyebrow">BUS ROUTE MONITOR</p><h1>路段查詢與行車提醒</h1><p class="sub">依車型、車齡與預計通行時間，查看示範路段的管制資訊。</p></div>
-      <a class="source-link" href="https://www.thb.gov.tw/cp.aspx?n=294" target="_blank" rel="noreferrer">公路局官方資訊 ↗</a>
-    </section>
-    <section class="settings panel" aria-label="車輛設定">
-      <div class="section-heading"><span class="number">01</span><h2>車輛設定</h2><span class="muted">設定自動儲存於此瀏覽器</span></div>
+    <section class="intro"><div><p class="eyebrow">BUS ROUTE MONITOR</p><h1>全台大客車路段查詢</h1><p>依車輛條件查詢政府公告路段，出發前確認管制資訊。</p></div><a href="https://www.thb.gov.tw/cp.aspx?n=294" target="_blank" rel="noreferrer">公路局公告 ↗</a></section>
+    <section class="panel settings">
+      <h2><span>01</span> 車輛設定</h2>
       <div class="fields">
-        <label>車型<select id="vehicle"><option value="A">甲類大客車 (Class A)</option><option value="B">乙類大客車 (Class B)</option></select></label>
-        <label>車齡（年）<input id="age" type="number" min="0" max="100" step="1" value="5"></label>
-        <label>預計通行時間<input id="time" type="time" required></label>
+        <label>車型<select id="vehicle"><option value="A">甲類大客車</option><option value="B">乙類大客車</option></select></label>
+        <label>車齡（年）<input id="age" type="number" min="0" max="100" value="5"></label>
+        <label>預計通行時間<input id="time" type="time" value="10:00"></label>
       </div>
     </section>
-    <div class="workspace">
-      <section class="map-panel panel">
-        <div class="map-heading"><div class="section-heading"><span class="number">02</span><h2>路段地圖</h2></div><span id="map-status" class="status"></span></div>
-        <div class="map-wrap"><div id="map" aria-label="示意路段地圖"></div><div class="map-label">● 示意路線</div></div>
-        <div class="legend"><span><i class="dot red"></i>禁行</span><span><i class="dot yellow"></i>時段／許可</span><span><i class="dot green"></i>符合條件</span><span><i class="turn-symbol">↶</i>迴轉點示意</span></div>
-        <div class="simulation">
-          <div><strong>模擬駕駛</strong><p id="sim-info">啟動後，車輛將沿示意路線靠近管制區。</p></div>
-          <div class="sim-actions"><button id="simulate" class="primary">▶ 模擬行駛靠近禁行區</button><button id="stop" class="outline" disabled>停止</button></div>
-          <label class="voice"><input type="checkbox" id="voice" checked> 中文語音提醒</label>
+    <section id="map-page">
+      <div class="panel filters">
+        <h2><span>02</span> 篩選路段</h2>
+        <div class="fields filter-fields">
+          <label>縣市<select id="county"><option value="">全部縣市</option></select></label>
+          <label>資料來源<select id="source"><option value="">全部來源</option><option>省道</option><option>縣鄉道</option></select></label>
+          <label>搜尋路線、地名或鄉鎮<input id="query" type="search" placeholder="例如 台7線、梅山鄉"></label>
         </div>
-      </section>
-      <aside class="route-panel panel">
-        <div class="section-heading"><span class="number">03</span><h2>路段查詢</h2></div>
-        <label class="search-label">搜尋路線或地名<input id="search" type="search" placeholder="例如：嘉 162 甲線、霧台"></label>
-        <label>快速切換<select id="route-select"></select></label>
-        <div id="route-list" class="route-list" aria-live="polite"></div>
-      </aside>
-    </div>
-    <section class="detail panel" id="detail"></section>
-    <p class="disclaimer">本系統為示範工具。路線與迴轉點座標僅供模擬，不能作為實際導航依據。管制、例外及申請資訊請向公路主管機關確認，並遵守現場標誌與指揮。</p>
+      </div>
+      <div class="workspace">
+        <section class="panel map-panel">
+          <div class="heading"><h2><span>03</span> 路段地圖</h2><button id="reset-map" class="subtle">全台視野</button></div>
+          <div id="map" aria-label="路段地圖"></div>
+          <div class="legend"><span><i class="red"></i>禁行</span><span><i class="yellow"></i>管制／申請</span><span><i class="green"></i>符合條件</span></div>
+          <div class="sim">
+            <h3>模擬駕駛</h3>
+            <p>僅供演示，不代表實際可迴轉位置。</p>
+            <div class="sim-controls"><select id="demo-select" aria-label="模擬路段"></select><button id="simulate" class="primary">▶ 開始模擬</button><button id="stop" class="subtle" disabled>停止</button></div>
+            <label class="check"><input id="voice" type="checkbox" checked> 中文語音提醒</label>
+            <p id="sim-info" aria-live="polite">選擇路段後啟動模擬。</p>
+          </div>
+        </section>
+        <aside class="panel results">
+          <div class="heading"><h2><span>04</span> 查詢結果</h2><b id="count" class="count">載入中</b></div>
+          <div id="route-list" class="cards"></div>
+          <div class="pagination"><button id="prev" class="subtle">上一頁</button><span id="page-info"></span><button id="next" class="subtle">下一頁</button></div>
+        </aside>
+      </div>
+    </section>
+    <section id="permit-page" class="panel" hidden>
+      <div class="heading"><h2><span>05</span> 通行證專區</h2><b id="permit-count" class="count"></b></div>
+      <p class="hint">列出公告文字涉及申請、造冊、報備或核准的路段，請核對例外適用條件。</p>
+      <div id="permit-list" class="permit-list"></div>
+    </section>
+    <p class="foot">資料來自匯入的政府 CSV。地圖線段使用公路局圖資配對，未配對者以縣市示意點呈現。燈號為文字規則推估，請以最新公告與現場標誌為準。</p>
   </main>
-  <dialog id="permit-dialog">
-    <div class="dialog-heading"><h2>通行證助手</h2><button id="permit-close" aria-label="關閉">×</button></div>
-    <div id="permit-content"></div>
-  </dialog>
+  <dialog id="detail"><div class="heading"><h2 id="detail-title">路段資訊</h2><button id="detail-close" class="subtle">關閉</button></div><div id="detail-body"></div></dialog>
   <script src="/vendor/leaflet/leaflet.js"></script>
   <script type="module" src="/app.js"></script>
 </body>
